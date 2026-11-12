@@ -2036,6 +2036,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+// Nur zur Diagnose: Fenster der Mitteilungs-Prozesse ausgeben und beenden.
+if CommandLine.arguments.contains("--dump-ax") {
+    NotificationWatcher.dumpAX()
+    exit(0)
+}
+// Diagnose: dasselbe fortlaufend mitschreiben (für kurze Banner).
+if CommandLine.arguments.contains("--watch-ax") {
+    setvbuf(stdout, nil, _IONBF, 0)
+    for _ in 0..<900 {
+        NotificationWatcher.dumpAX()
+        print("----")
+        Thread.sleep(forTimeInterval: 0.6)
+    }
+    exit(0)
+}
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

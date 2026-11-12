@@ -306,6 +306,21 @@ final class NotificationWatcher: ObservableObject {
         }
     }
 
+    private func attr(_ e: AXUIElement, _ name: String) -> String {
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success else { return "" }
+        return (v as? String) ?? ""
+    }
+
+    private func size(of e: AXUIElement) -> CGSize? {
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(e, kAXSizeAttribute as CFString, &v) == .success,
+              let raw = v, CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+        var cg = CGSize.zero
+        guard AXValueGetValue(raw as! AXValue, .cgSize, &cg) else { return nil }
+        return cg
+    }
+
     private func collectBanners(of app: NSRunningApplication, into found: inout [(String, String)]) {
         let root = AXUIElementCreateApplication(app.processIdentifier)
         var windows: CFTypeRef?
@@ -313,21 +328,70 @@ final class NotificationWatcher: ObservableObject {
               let list = windows as? [AXUIElement] else { return }
 
         for w in list {
-            // Nur die kleinen Banner-Fenster lesen: das große Fenster der
-            // Mitteilungszentrale enthält die Liste, nicht den neuen Banner.
-            var size: CFTypeRef?
-            if AXUIElementCopyAttributeValue(w, kAXSizeAttribute as CFString, &size) == .success,
-               let raw = size, CFGetTypeID(raw) == AXValueGetTypeID() {
-                var cg = CGSize.zero
-                if AXValueGetValue(raw as! AXValue, .cgSize, &cg), cg.height > 220 { continue }
-            }
+            // Echte Mitteilungen sind kleine Dialog-Fenster (subrole
+            // AXSystemDialog). Desktop-Widgets heißen zwar im Fenstertitel
+            // „Featured" oder „Date" und enthalten auch Text, sind aber
+            // AXUnknown – die dürfen nicht als Meldung durchgehen.
+            guard attr(w, kAXSubroleAttribute) == "AXSystemDialog",
+                  let box = size(of: w),
+                  box.width >= 300, box.width <= 620,
+                  box.height >= 50, box.height <= 220 else { continue }
             var texts: [String] = []
             collect(w, into: &texts, depth: 0)
             guard texts.count >= 2 else { continue }
             let title = texts[0].trimmingCharacters(in: .whitespacesAndNewlines)
             guard !title.isEmpty,
                   title != "Mitteilungszentrale", title != "Notification Center" else { continue }
+            // Zustimmungsdialoge von macOS sind keine Mitteilungen.
+            if texts.contains(where: { $0.contains("wants access to control") || $0 == "Don’t Allow" }) {
+                continue
+            }
             found.append((title, texts[1]))
+        }
+    }
+
+    /// Diagnose (nur mit --dump-ax): zeigt, welche Fenster die Mitteilungs-
+    /// Prozesse anbieten – Banner und Widgets sehen sich sonst zum Verwechseln ähnlich.
+    static func dumpAX() {
+        print("Bedienungshilfen:", AXIsProcessTrusted())
+        func text(_ e: AXUIElement, _ a: String) -> String {
+            var v: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(e, a as CFString, &v) == .success else { return "-" }
+            return (v as? String) ?? "-"
+        }
+        func size(_ e: AXUIElement) -> String {
+            var v: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(e, kAXSizeAttribute as CFString, &v) == .success,
+                  let raw = v, CFGetTypeID(raw) == AXValueGetTypeID() else { return "-" }
+            var cg = CGSize.zero
+            guard AXValueGetValue(raw as! AXValue, .cgSize, &cg) else { return "-" }
+            return "\(Int(cg.width))x\(Int(cg.height))"
+        }
+        func tree(_ e: AXUIElement, _ depth: Int) {
+            guard depth < 4 else { return }
+            let pad = String(repeating: "  ", count: depth + 2)
+            var v: CFTypeRef?
+            var val = ""
+            if AXUIElementCopyAttributeValue(e, kAXValueAttribute as CFString, &v) == .success,
+               let s = v as? String { val = " value=\(s.prefix(40))" }
+            print("\(pad)\(text(e, kAXRoleAttribute)) sub=\(text(e, kAXSubroleAttribute)) title=\(text(e, kAXTitleAttribute))\(val)")
+            var kids: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &kids) == .success,
+                  let list = kids as? [AXUIElement] else { return }
+            for k in list.prefix(12) { tree(k, depth + 1) }
+        }
+        for app in NSWorkspace.shared.runningApplications {
+            guard let id = app.bundleIdentifier?.lowercased(),
+                  id.contains("notificationcenter") || id.contains("usernotificationsui") else { continue }
+            print("\n### \(id)")
+            let root = AXUIElementCreateApplication(app.processIdentifier)
+            var windows: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(root, kAXWindowsAttribute as CFString, &windows) == .success,
+                  let list = windows as? [AXUIElement] else { print("  (keine Fenster)"); continue }
+            for w in list {
+                print("  Fenster \(size(w)) role=\(text(w, kAXRoleAttribute)) sub=\(text(w, kAXSubroleAttribute)) title=\(text(w, kAXTitleAttribute))")
+                tree(w, 0)
+            }
         }
     }
 
