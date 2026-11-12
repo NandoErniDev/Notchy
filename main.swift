@@ -2013,14 +2013,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
-// Prüfauslöser: startet die App mit --demo-alert, erscheint nach 1,5 s eine Meldung.
-if CommandLine.arguments.contains("--demo-alert") {
-    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-        delegate.model.alerts.push(LiveAlert(kind: .device, symbol: "keyboard.fill",
-                                             title: "Rapoo Keyboard", subtitle: "Verbunden",
-                                             battery: 78, tint: .white))
-    }
-}
 
 app.setActivationPolicy(.accessory)
 app.run()
