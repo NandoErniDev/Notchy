@@ -409,8 +409,10 @@ final class Model: ObservableObject {
         media.$isLive.dropFirst().sink { [weak self] _ in self?.syncSize() }.store(in: &bag)
         media.$playing.dropFirst().sink { [weak self] playing in
             guard let self else { return }
-            // Musik zu Ende: Mediaplayer verschwindet, es bleibt die Ablage
-            if !playing, self.page == .music {
+            // Musik zu Ende: Der Mediaplayer bleibt stehen, solange die Insel offen
+            // ist. Erst beim nächsten Öffnen entscheidet der Status neu – sonst wäre
+            // die Seite beim Pausieren sofort weg.
+            if !playing, self.page == .music, !self.expanded {
                 withAnimation(islandPageSpring) { self.page = .shelf }
             }
             self.syncSize()
