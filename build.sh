@@ -27,5 +27,13 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
 </plist>
 EOF
 
-codesign --force --sign - "$APP"
+# Mit einer festen Identität signieren: bei einer Ad-hoc-Signatur ändert sich die
+# Kennung mit jedem Build, und macOS entzieht der App dann die Freigabe für die
+# Bedienungshilfen. Ohne Zertifikat bleibt nur die Ad-hoc-Signatur.
+IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/"Apple Development|Developer ID Application/ {print $2; exit}')
+if [ -n "$IDENTITY" ]; then
+  codesign --force --sign "$IDENTITY" "$APP"
+else
+  codesign --force --sign - "$APP"
+fi
 open "$APP"
