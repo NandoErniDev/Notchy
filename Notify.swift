@@ -80,14 +80,13 @@ final class NotificationManager: ObservableObject {
 /// Sichtbarkeit ist konfigurierbar und wird lokal gespeichert.
 final class IndicatorManager: ObservableObject {
     enum Kind: String, CaseIterable, Identifiable {
-        case awake, coding, shelf, airpods, charging
+        case awake, shelf, airpods, charging
 
         var id: String { rawValue }
 
         var symbol: String {
             switch self {
             case .awake: return "bolt.fill"
-            case .coding: return "chevron.left.forwardslash.chevron.right"
             case .shelf: return "tray.full.fill"
             case .airpods: return "airpodspro"
             case .charging: return "bolt.batteryblock.fill"
@@ -97,7 +96,6 @@ final class IndicatorManager: ObservableObject {
         var title: String {
             switch self {
             case .awake: return "Wach"
-            case .coding: return "Coding"
             case .shelf: return "Ablage"
             case .airpods: return "AirPods"
             case .charging: return "Laden"
@@ -107,7 +105,6 @@ final class IndicatorManager: ObservableObject {
         var color: Color {
             switch self {
             case .awake: return .green
-            case .coding: return .orange
             case .shelf: return .white
             case .airpods: return .white
             case .charging: return .green
@@ -120,7 +117,7 @@ final class IndicatorManager: ObservableObject {
 
     init() {
         let saved = UserDefaults.standard.stringArray(forKey: key)
-        enabled = Set(saved ?? [Kind.awake.rawValue, Kind.coding.rawValue, Kind.shelf.rawValue])
+        enabled = Set(saved ?? [Kind.awake.rawValue, Kind.shelf.rawValue])
     }
 
     func isEnabled(_ k: Kind) -> Bool { enabled.contains(k.rawValue) }

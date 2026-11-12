@@ -395,10 +395,8 @@ final class Model: ObservableObject {
     let audio = AudioManager()
     let display = DisplayManager()
     let keyboard = KeyboardBacklightManager()
-    let coding = CodingSessionManager()
     let notes = NotificationManager()
     let indicators = IndicatorManager()
-    let dash = DashboardStore()
 
     // Animierte Geometrie der Insel: bewusst selbst gefahren, damit das Öffnen
     // nicht von einer impliziten Layout-Animation abhängt (kein Hänger, kein Aufspringen).
@@ -425,12 +423,11 @@ final class Model: ObservableObject {
         $mediaHidden.dropFirst().sink { [weak self] _ in self?.syncSize() }.store(in: &bag)
         // Änderungen der Module als eine Aktualisierung an die Insel weiterreichen
         for obj in [system.objectWillChange, audio.objectWillChange, display.objectWillChange,
-                    keyboard.objectWillChange, coding.objectWillChange, notes.objectWillChange,
-                    indicators.objectWillChange, dash.objectWillChange, awake.objectWillChange] {
+                    keyboard.objectWillChange, notes.objectWillChange,
+                    indicators.objectWillChange, awake.objectWillChange] {
             obj.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
         }
         system.battery.notify = notes
-        coding.notify = notes
         awake.notify = notes
     }
 
@@ -1058,12 +1055,6 @@ struct IslandView: View {
                         IndicatorStrip(symbols: compactIndicators)
                     }
                     Spacer(minLength: 4)
-                    if m.coding.running {
-                        Text(m.coding.paused ? "Pause" : fmtClock(m.coding.elapsed))
-                            .font(.system(size: 9, weight: .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(.orange.opacity(0.9))
-                    }
                 }
                 .padding(.horizontal, 11)
                 .frame(height: m.closed.height)
@@ -1319,9 +1310,6 @@ struct IslandView: View {
         var out: [(String, Color)] = []
         if m.indicators.isEnabled(.awake), m.awake.active {
             out.append((IndicatorManager.Kind.awake.symbol, .green))
-        }
-        if m.indicators.isEnabled(.coding), m.coding.running {
-            out.append((IndicatorManager.Kind.coding.symbol, .orange))
         }
         if m.indicators.isEnabled(.shelf), !m.files.isEmpty {
             out.append((IndicatorManager.Kind.shelf.symbol, .white))
@@ -1707,14 +1695,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Läuft die vorderste App im Vollbild? Dann verdeckt sie den oberen Rand und
     /// die Insel hätte dort nichts zu suchen.
     func fullscreenActive() -> Bool {
-        guard let front = NSWorkspace.shared.frontmostApplication,
-              front.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return false }
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                     kCGNullWindowID) as? [[String: Any]] else { return false }
+        let me = ProcessInfo.processInfo.processIdentifier
         let screens = NSScreen.screens.map(\.frame.size)
+        // Jede App zählt, nicht nur die vorderste: liegt auf dem aktuellen Space
+        // irgendwo ein bildschirmfüllendes Fenster, verdeckt es den oberen Rand.
         for w in list {
-            guard (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == front.processIdentifier,
-                  (w[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+            let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
+            guard pid != me else { continue }
+            guard (w[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
                   let b = w[kCGWindowBounds as String] as? [String: Any] else { continue }
             let width = (b["Width"] as? NSNumber)?.doubleValue ?? 0
             let height = (b["Height"] as? NSNumber)?.doubleValue ?? 0
