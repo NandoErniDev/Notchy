@@ -1650,7 +1650,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         guard down else {
             downPoint = nil
-            downApp = ""
             // In Ruhe mitschreiben, wie das Drag-Pasteboard steht: nur so ist der
             // Stand von *vor* dem Mausdruck bekannt – der Finder schreibt seinen
             // Inhalt schon während des Mausdrucks hinein.
@@ -1683,13 +1682,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.beginDrag()
             return
         }
-        // Finder ohne lesbaren Pasteboard: nur deutliche Ziehbewegung zählt,
-        // damit Textauswahl in anderen Apps nichts auslöst.
-        if downApp == "com.apple.finder", dist > 40 {
-            model.dragLog("Finder-Zug \(Int(dist)) pt")
-            panel.ignoresMouseEvents = false
-            model.beginDrag()
-        }
+
     }
 
     /// Läuft die vorderste App im Vollbild? Dann verdeckt sie den oberen Rand und
