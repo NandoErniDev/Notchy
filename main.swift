@@ -1685,7 +1685,6 @@ final class ClickHost<Content: View>: NSHostingView<Content> {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        dropLog("scroll precise=\(event.hasPreciseScrollingDeltas) dx=\(event.scrollingDeltaX) dy=\(event.scrollingDeltaY) shift=\(event.modifierFlags.contains(.shift))")
         if onScroll?(event) == true { return }
         super.scrollWheel(with: event)
     }
@@ -1791,7 +1790,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
             guard let self, self.hitRect().contains(NSEvent.mouseLocation) else { return }
             if !e.hasPreciseScrollingDeltas {
-                self.model.dragLog("global scroll dy=\(e.scrollingDeltaY)")
             }
             _ = self.handleScroll(e)
         }
@@ -1902,19 +1900,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                     kCGNullWindowID) as? [[String: Any]] else { return false }
         let me = ProcessInfo.processInfo.processIdentifier
-        let screens = NSScreen.screens.map(\.frame.size)
-        // Jede App zählt, nicht nur die vorderste: liegt auf dem aktuellen Space
-        // irgendwo ein bildschirmfüllendes Fenster, verdeckt es den oberen Rand.
+        // Fensterkoordinaten der Fensterliste haben den Ursprung oben links,
+        // NSScreen unten links – deshalb einmal umrechnen.
+        let mainH = NSScreen.screens.first?.frame.height ?? 0
+        let screens = NSScreen.screens.map { s in
+            CGRect(x: s.frame.minX, y: mainH - s.frame.maxY,
+                   width: s.frame.width, height: s.frame.height)
+        }
+        // Jede App zählt, nicht nur die vorderste – aber nur der Bildschirm, auf
+        // dem das Fenster liegt. Sonst sähe ein breites Fenster auf dem externen
+        // Display „größer als" das interne und würde fälschlich als Vollbild gelten.
         for w in list {
             let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
             guard pid != me else { continue }
             guard (w[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
                   let b = w[kCGWindowBounds as String] as? [String: Any] else { continue }
-            let width = (b["Width"] as? NSNumber)?.doubleValue ?? 0
-            let height = (b["Height"] as? NSNumber)?.doubleValue ?? 0
-            if screens.contains(where: { width >= $0.width - 4 && height >= $0.height - 4 }) {
-                return true
-            }
+            let r = CGRect(x: (b["X"] as? NSNumber)?.doubleValue ?? 0,
+                           y: (b["Y"] as? NSNumber)?.doubleValue ?? 0,
+                           width: (b["Width"] as? NSNumber)?.doubleValue ?? 0,
+                           height: (b["Height"] as? NSNumber)?.doubleValue ?? 0)
+            guard let s = screens.first(where: { $0.contains(CGPoint(x: r.midX, y: r.midY)) }) else { continue }
+            if r.width >= s.width - 4, r.height >= s.height - 4 { return true }
         }
         return false
     }
