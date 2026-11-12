@@ -1496,6 +1496,7 @@ final class ClickHost<Content: View>: NSHostingView<Content> {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        dropLog("scroll precise=\(event.hasPreciseScrollingDeltas) dx=\(event.scrollingDeltaX) dy=\(event.scrollingDeltaY) shift=\(event.modifierFlags.contains(.shift))")
         if onScroll?(event) == true { return }
         super.scrollWheel(with: event)
     }
@@ -1591,6 +1592,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // sonst klickt man durch das (unsichtbare) Fenster hindurch.
         tick = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.mouseTick() }
         RunLoop.main.add(tick!, forMode: .common)
+
+        // Zweiter Weg fürs Mausrad: erreicht ein Scroll-Ereignis das Panel nicht
+        // (weil es in dem Moment klickdurchlässig ist), greift dieser Monitor –
+        // aber nur, solange der Zeiger auf der Insel steht, damit nichts anderes
+        // am Scrollen gehindert wird.
+        _ = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
+            guard let self, self.hitRect().contains(NSEvent.mouseLocation) else { return }
+            if !e.hasPreciseScrollingDeltas {
+                self.model.dragLog("global scroll dy=\(e.scrollingDeltaY)")
+            }
+            _ = self.handleScroll(e)
+        }
 
         // Datei-Drags erkennt ausschließlich `pollDrag` im Maus-Takt. Ein
         // zusätzlicher globaler Maus-Monitor hat zuvor jeden Drag mit Inhalt –
@@ -1732,36 +1745,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Mit der Maus: Rad runter = öffnen, Rad rauf = schließen;
     /// Shift + Mausrad wechselt die Seite.
     func handleScroll(_ e: NSEvent) -> Bool {
-        if !e.hasPreciseScrollingDeltas {
-            let d = abs(e.deltaX) > abs(e.deltaY) ? e.deltaX : e.deltaY
-            guard d != 0 else { return false }
+        let d = abs(e.scrollingDeltaX) > abs(e.scrollingDeltaY)
+            ? e.scrollingDeltaX : e.scrollingDeltaY
+        // Ein Trackpad liefert Gesten-Phasen. Viele Mausräder melden dagegen
+        // „precise", aber ohne Phasen – die laufen über den Radstoß-Zweig.
+        let isGesture = e.hasPreciseScrollingDeltas && !(e.phase.isEmpty && e.momentumPhase.isEmpty)
 
-            // Shift + Rad: Seite wechseln (nur wenn aufgeklappt)
-            if e.modifierFlags.contains(.shift) {
-                guard model.expanded else { return false }
-                wheelAcc += d
-                guard abs(wheelAcc) >= 1 else { return true }
-                let dir = wheelAcc < 0 ? 1 : -1
-                wheelAcc = 0
-                let now = Date()
-                if now.timeIntervalSince(lastWheelStep) > 0.18 {
-                    lastWheelStep = now
-                    model.step(dir)
-                }
-                return true
-            }
-
-            // Rad allein: runter öffnet, rauf schließt
+        // Shift + Rad/Geste: Seite wechseln (nur wenn aufgeklappt)
+        if e.modifierFlags.contains(.shift) {
+            guard model.expanded, d != 0 else { return false }
             wheelAcc += d
-            guard abs(wheelAcc) >= 1.5 else { return true }
-            let opening = wheelAcc < 0
+            guard abs(wheelAcc) >= 1 else { return true }
+            let dir = wheelAcc < 0 ? 1 : -1
             wheelAcc = 0
-            if opening, !model.expanded { model.openByClick() }
-            else if !opening, model.expanded { model.close() }
+            let now = Date()
+            if now.timeIntervalSince(lastWheelStep) > 0.18 {
+                lastWheelStep = now
+                model.step(dir)
+            }
             return true
         }
+
+        // Radstoß: schaltet um, unabhängig von der Richtung (die hängt an der
+        // System-Einstellung „natürliches Scrollen").
+        if !isGesture {
+            guard d != 0 else { return false }
+            wheelAcc += d
+            guard abs(wheelAcc) >= 3 else { return true }
+            wheelAcc = 0
+            let now = Date()
+            guard now.timeIntervalSince(lastWheelStep) > 0.35 else { return true }
+            lastWheelStep = now
+            if model.expanded { model.close() } else { model.openByClick() }
+            return true
+        }
+
         if e.phase.contains(.began) || e.phase.contains(.mayBegin) { resetSwipe() }
-        if e.momentumPhase != [] || e.phase.isEmpty { return swipeDone } // Nachlauf nicht erneut auswerten
+        if e.momentumPhase != [] { return swipeDone } // Nachlauf nicht erneut auswerten
 
         // In Fingerrichtung umrechnen: positiv = nach rechts bzw. nach unten gewischt
         let dx = e.isDirectionInvertedFromDevice ? e.scrollingDeltaX : -e.scrollingDeltaX
