@@ -1508,7 +1508,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var dragEmptyTicks = 0
     var downPoint: NSPoint? = nil
     var downAt = Date.distantPast
-    var downApp = ""
     var seenChange = -1        // Pasteboard-Stand aus dem letzten Ruhezustand
     var pressChange = -1       // derselbe Stand, gemerkt beim Mausdruck
     var hiddenForFullscreen = false
@@ -1663,7 +1662,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if downPoint == nil {
             downPoint = NSEvent.mouseLocation
             downAt = Date()
-            downApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
             pressChange = seenChange
         }
         guard let start = downPoint else { return }
