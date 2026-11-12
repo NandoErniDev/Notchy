@@ -194,52 +194,122 @@ final class BluetoothWatcher: NSObject {
 
 /// Liest die sichtbaren Banner der Mitteilungszentrale über die Bedienungshilfen.
 /// Das braucht die Freigabe „Bedienungshilfen"; ohne sie passiert schlicht nichts.
-final class NotificationWatcher {
+final class NotificationWatcher: ObservableObject {
     var onEvent: ((String, String) -> Void)?
+    /// Freigabe „Bedienungshilfen" vorhanden?
+    @Published private(set) var trusted = AXIsProcessTrusted()
 
-    private var timer: Timer?
+    private var pollTimer: Timer?
+    private var trustTimer: Timer?
     /// Zuletzt gemeldete Banner mit Zeitpunkt – verhindert Wiederholungen.
     private var recent: [String: Date] = [:]
     private var lastEmit = Date.distantPast
 
+    /// Ohne Freigabe fragt macOS einmal nach und trägt Notchy in die Liste ein.
+    /// Danach wird still nachgesehen: die Beobachtung startet, sobald die
+    /// Freigabe erteilt ist – ohne Neustart der App.
     func start() {
-        guard AXIsProcessTrusted() else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            self?.poll()
+        pollTimer?.invalidate(); pollTimer = nil
+        trustTimer?.invalidate(); trustTimer = nil
+        trusted = AXIsProcessTrusted()
+        AlertCenter.log("Mitteilungen: Bedienungshilfen \(trusted ? "freigegeben" : "fehlen")")
+
+        guard trusted else {
+            _ = AXIsProcessTrustedWithOptions(
+                [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+            let t = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+                self?.checkTrust()
+            }
+            RunLoop.main.add(t, forMode: .common)
+            trustTimer = t
+            return
         }
-        RunLoop.main.add(timer!, forMode: .common)
+        beginPolling()
     }
 
     func stop() {
-        timer?.invalidate()
-        timer = nil
+        pollTimer?.invalidate()
+        pollTimer = nil
+    }
+
+    private func checkTrust() {
+        let ok = AXIsProcessTrusted()
+        guard ok != trusted else { return }
+        trusted = ok
+        AlertCenter.log("Mitteilungen: Bedienungshilfen \(ok ? "freigegeben" : "entzogen")")
+        guard ok else { stop(); return }
+        trustTimer?.invalidate()
+        trustTimer = nil
+        beginPolling()
+    }
+
+    private func beginPolling() {
+        guard pollTimer == nil else { return }
+        let t = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            self?.poll()
+        }
+        RunLoop.main.add(t, forMode: .common)
+        pollTimer = t
+        poll()
+    }
+
+    /// Alle laufenden Prozesse, die Banner zeigen können. Je nach macOS-Version
+    /// heißt der Prozess anders – deshalb über die Kennung suchen.
+    private func bannerApps() -> [NSRunningApplication] {
+        NSWorkspace.shared.runningApplications.filter { app in
+            guard let id = app.bundleIdentifier?.lowercased() else { return false }
+            return id.contains("notificationcenter") || id.contains("usernotificationsui")
+        }
     }
 
     private func poll() {
-        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.notificationcenterui").first
-        else { return }
-        let root = AXUIElementCreateApplication(app.processIdentifier)
+        guard AXIsProcessTrusted() else { checkTrust(); return }
 
+        var found: [(String, String)] = []
+        for app in bannerApps() {
+            collectBanners(of: app, into: &found)
+        }
+        guard !found.isEmpty else { return }
+
+        // Dieselbe Meldung wird 60 s lang nicht erneut gezeigt, und höchstens
+        // eine alle 4 s – sonst flutet die Mitteilungszentrale die Insel.
+        let now = Date()
+        for (title, body) in found {
+            let key = title + "|" + body
+            if let last = recent[key], now.timeIntervalSince(last) < 60 { continue }
+            guard now.timeIntervalSince(lastEmit) > 4 else { return }
+            recent[key] = now
+            lastEmit = now
+            if recent.count > 40 { recent = recent.filter { now.timeIntervalSince($0.value) < 60 } }
+            AlertCenter.log("Mitteilung: \(title)")
+            onEvent?(title, body)
+            return
+        }
+    }
+
+    private func collectBanners(of app: NSRunningApplication, into found: inout [(String, String)]) {
+        let root = AXUIElementCreateApplication(app.processIdentifier)
         var windows: CFTypeRef?
         guard AXUIElementCopyAttributeValue(root, kAXWindowsAttribute as CFString, &windows) == .success,
               let list = windows as? [AXUIElement] else { return }
 
-        var texts: [String] = []
-        for w in list { collect(w, into: &texts, depth: 0) }
-        guard texts.count >= 2 else { return }
-
-        // Banner bestehen aus Titel und Text. Dieselbe Meldung wird 60 s lang
-        // nicht erneut gezeigt, und höchstens eine alle 4 s – sonst flutet die
-        // Mitteilungszentrale die Insel.
-        let key = texts.prefix(4).joined(separator: "|")
-        let now = Date()
-        if let last = recent[key], now.timeIntervalSince(last) < 60 { return }
-        guard now.timeIntervalSince(lastEmit) > 4 else { return }
-        recent[key] = now
-        lastEmit = now
-        if recent.count > 40 { recent = recent.filter { now.timeIntervalSince($0.value) < 60 } }
-
-        onEvent?(texts[0], texts.count > 1 ? texts[1] : "")
+        for w in list {
+            // Nur die kleinen Banner-Fenster lesen: das große Fenster der
+            // Mitteilungszentrale enthält die Liste, nicht den neuen Banner.
+            var size: CFTypeRef?
+            if AXUIElementCopyAttributeValue(w, kAXSizeAttribute as CFString, &size) == .success,
+               let raw = size, CFGetTypeID(raw) == AXValueGetTypeID() {
+                var cg = CGSize.zero
+                if AXValueGetValue(raw as! AXValue, .cgSize, &cg), cg.height > 220 { continue }
+            }
+            var texts: [String] = []
+            collect(w, into: &texts, depth: 0)
+            guard texts.count >= 2 else { continue }
+            let title = texts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty,
+                  title != "Mitteilungszentrale", title != "Notification Center" else { continue }
+            found.append((title, texts[1]))
+        }
     }
 
     /// Sammelt die sichtbaren Texte eines Fensters (begrenzte Tiefe, damit die
