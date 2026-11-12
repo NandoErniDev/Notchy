@@ -468,6 +468,8 @@ final class Model: ObservableObject {
     }
 
     private func wireAlerts() {
+        bluetoothWatcher.start()
+
         // Insel aufspringen lassen und danach in den vorherigen Zustand zurück
         alerts.onChange = { [weak self] started in
             guard let self else { return }
@@ -484,7 +486,7 @@ final class Model: ObservableObject {
         bluetoothWatcher.nameResolver = { [weak self] addr in
             guard let self, let addr else { return nil }
             if let d = self.system.bluetooth.devices.first(where: { $0.address == addr }) { return d.name }
-            self.system.bluetooth.refresh(force: true)
+            DispatchQueue.main.async { self.system.bluetooth.refresh(force: true) }
             return nil
         }
 

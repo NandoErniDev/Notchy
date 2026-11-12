@@ -115,15 +115,30 @@ final class BluetoothWatcher: NSObject {
     /// nur pro Gerät, nicht für alle zusammen.
     private var disconnectNotes: [String: IOBluetoothUserNotification] = [:]
 
-    override init() {
-        super.init()
-        connectNote = IOBluetoothDevice.register(forConnectNotifications: self,
-                                                selector: #selector(didConnect(_:device:)))
-        // Bereits verbundene Geräte nachziehen, damit auch deren Trennung ankommt
-        for d in (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? [] where d.isConnected() {
-            watchDisconnect(of: d)
+    private var thread: Thread?
+    private var started = false
+
+    /// Die Anmeldung bei IOBluetooth kann auf den Bluetooth-Stack warten. Im
+    /// Hauptthread bliebe die App dann schon beim Start stehen – deshalb ein
+    /// eigener Thread mit eigenem Runloop, der die Ereignisse auch entgegennimmt.
+    func start() {
+        guard !started else { return }
+        started = true
+        let t = Thread { [weak self] in
+            guard let self else { return }
+            self.connectNote = IOBluetoothDevice.register(forConnectNotifications: self,
+                                                         selector: #selector(self.didConnect(_:device:)))
+            // Bereits verbundene Geräte nachziehen, damit auch deren Trennung ankommt
+            for d in (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? [] where d.isConnected() {
+                self.watchDisconnect(of: d)
+            }
+            AlertCenter.log("IOBluetooth: connect=\(self.connectNote != nil), Trenner beobachtet=\(self.disconnectNotes.count)")
+            RunLoop.current.run()
         }
-        AlertCenter.log("IOBluetooth: connect=\(connectNote != nil), Trenner beobachtet=\(disconnectNotes.count)")
+        t.name = "notchy.bluetooth"
+        t.stackSize = 512 * 1024
+        thread = t
+        t.start()
     }
 
     deinit {
@@ -215,8 +230,12 @@ final class NotificationWatcher: ObservableObject {
         AlertCenter.log("Mitteilungen: Bedienungshilfen \(trusted ? "freigegeben" : "fehlen")")
 
         guard trusted else {
-            _ = AXIsProcessTrustedWithOptions(
-                [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+            // Der Hinweis von macOS wird im Hintergrund angefordert: wartet das
+            // System auf eine Antwort, soll die Insel trotzdem erscheinen.
+            DispatchQueue.global(qos: .userInitiated).async {
+                _ = AXIsProcessTrustedWithOptions(
+                    [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+            }
             let t = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
                 self?.checkTrust()
             }
