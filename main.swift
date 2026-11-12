@@ -1522,6 +1522,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var fsTick = 0
     var wheelAcc: CGFloat = 0
     var lastWheelStep = Date.distantPast
+    var wheelLastEvent = Date.distantPast   // Zeitpunkt des letzten Scroll-Ereignisses
+    var wheelConsumed = false               // diese Drehung hat schon umgeschaltet
     var swipeAcc: CGFloat = 0
     var swipeVAcc: CGFloat = 0
     var swipeAxis = 0        // 0 = noch nicht entschieden, 1 = waagerecht, 2 = senkrecht
@@ -1770,12 +1772,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // System-Einstellung „natürliches Scrollen").
         if !isGesture {
             guard d != 0 else { return false }
+            let now = Date()
+            // Eine Drehung ist erst vorbei, wenn kurz nichts mehr kommt. Erst danach
+            // zählt die nächste – sonst klappt ein durchgehendes Rad sofort wieder zu.
+            if now.timeIntervalSince(wheelLastEvent) > 0.28 {
+                wheelAcc = 0
+                wheelConsumed = false
+            }
+            wheelLastEvent = now
+            guard !wheelConsumed else { return true }
+
             wheelAcc += d
             guard abs(wheelAcc) >= 3 else { return true }
             wheelAcc = 0
-            let now = Date()
-            guard now.timeIntervalSince(lastWheelStep) > 0.35 else { return true }
-            lastWheelStep = now
+            wheelConsumed = true
             if model.expanded { model.close() } else { model.openByClick() }
             return true
         }
