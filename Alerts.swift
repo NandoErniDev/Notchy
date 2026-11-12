@@ -172,7 +172,9 @@ final class NotificationWatcher {
     var onEvent: ((String, String) -> Void)?
 
     private var timer: Timer?
-    private var seen = Set<String>()
+    /// Zuletzt gemeldete Banner mit Zeitpunkt – verhindert Wiederholungen.
+    private var recent: [String: Date] = [:]
+    private var lastEmit = Date.distantPast
 
     func start() {
         guard AXIsProcessTrusted() else { return }
@@ -200,11 +202,16 @@ final class NotificationWatcher {
         for w in list { collect(w, into: &texts, depth: 0) }
         guard texts.count >= 2 else { return }
 
-        // Banner bestehen aus Titel und Text; neue Paare werden einmal gemeldet.
+        // Banner bestehen aus Titel und Text. Dieselbe Meldung wird 60 s lang
+        // nicht erneut gezeigt, und höchstens eine alle 4 s – sonst flutet die
+        // Mitteilungszentrale die Insel.
         let key = texts.prefix(4).joined(separator: "|")
-        guard !seen.contains(key) else { return }
-        seen.insert(key)
-        if seen.count > 40 { seen.removeAll() }
+        let now = Date()
+        if let last = recent[key], now.timeIntervalSince(last) < 60 { return }
+        guard now.timeIntervalSince(lastEmit) > 4 else { return }
+        recent[key] = now
+        lastEmit = now
+        if recent.count > 40 { recent = recent.filter { now.timeIntervalSince($0.value) < 60 } }
 
         onEvent?(texts[0], texts.count > 1 ? texts[1] : "")
     }

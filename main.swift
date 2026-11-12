@@ -457,6 +457,16 @@ final class Model: ObservableObject {
 
     // MARK: Live-Alerts verdrahten
 
+    /// Meldung anzeigen – ist die Insel schon offen, nur als kleiner Hinweis,
+    /// damit sie nicht die Seite übernimmt.
+    private func liveAlert(_ a: LiveAlert) {
+        if expanded, alerts.current == nil {
+            notes.show(.info, a.title, a.subtitle)
+        } else {
+            alerts.push(a)
+        }
+    }
+
     private func wireAlerts() {
         // Insel aufspringen lassen und danach in den vorherigen Zustand zurück
         alerts.onChange = { [weak self] started in
@@ -475,7 +485,7 @@ final class Model: ObservableObject {
             guard let self else { return }
             guard Date().timeIntervalSince(self.startedAt) > 2 else { return }
             let level = self.system.bluetooth.devices.first { $0.name == name }?.mainLevel
-            self.alerts.push(LiveAlert(kind: .device,
+            self.liveAlert(LiveAlert(kind: .device,
                                        symbol: symbol,
                                        title: name,
                                        subtitle: connected ? "Verbunden" : "Getrennt",
@@ -494,11 +504,11 @@ final class Model: ObservableObject {
                 return
             }
             for d in devices where d.connected && !self.lastConnected.contains(d.name) {
-                self.alerts.push(LiveAlert(kind: .device, symbol: d.symbol, title: d.name,
+                self.liveAlert(LiveAlert(kind: .device, symbol: d.symbol, title: d.name,
                                            subtitle: "Verbunden", battery: d.mainLevel, tint: .white))
             }
             for name in self.lastConnected.subtracting(now) {
-                self.alerts.push(LiveAlert(kind: .device,
+                self.liveAlert(LiveAlert(kind: .device,
                                            symbol: "dot.radiowaves.left.and.right",
                                            title: name, subtitle: "Getrennt", tint: .white))
             }
@@ -508,7 +518,7 @@ final class Model: ObservableObject {
         // Netzteil angeschlossen
         system.battery.$charging.dropFirst().sink { [weak self] charging in
             guard let self, charging else { return }
-            self.alerts.push(LiveAlert(kind: .charging, symbol: "bolt.fill",
+            self.liveAlert(LiveAlert(kind: .charging, symbol: "bolt.fill",
                                        title: "Netzteil angeschlossen",
                                        subtitle: "Akku \(self.system.battery.level) %",
                                        tint: .green))
@@ -520,7 +530,7 @@ final class Model: ObservableObject {
             if level <= 20, !self.system.battery.charging {
                 guard !self.lowWarned else { return }
                 self.lowWarned = true
-                self.alerts.push(LiveAlert(kind: .lowBattery,
+                self.liveAlert(LiveAlert(kind: .lowBattery,
                                            symbol: "battery.25",
                                            title: "Akku fast leer",
                                            subtitle: "Noch \(level) %",
@@ -534,7 +544,7 @@ final class Model: ObservableObject {
         // Eingehende Mitteilungen (braucht die Freigabe „Bedienungshilfen")
         notificationWatcher.onEvent = { [weak self] title, body in
             guard let self, !title.isEmpty else { return }
-            self.alerts.push(LiveAlert(kind: .message, symbol: "bell.badge.fill",
+            self.liveAlert(LiveAlert(kind: .message, symbol: "bell.badge.fill",
                                        title: title, subtitle: body, tint: .white))
         }
         notificationWatcher.start()
@@ -635,6 +645,8 @@ final class Model: ObservableObject {
     }
 
     func openByClick() {
+        // Eine laufende Meldung weicht dem, was der Nutzer will
+        if alerts.current != nil { alerts.clear() }
         guard !expanded else { return }
         // Läuft Musik, ist der Mediaplayer die Seite, die beim Öffnen erscheint
         page = media.playing ? .music : .shelf
@@ -1219,9 +1231,7 @@ struct IslandView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: r, style: .continuous))
         .contentShape(Rectangle())
-        .onTapGesture {
-            if m.alerts.current != nil { m.alerts.clear() } else { m.openByClick() }
-        }
+        .onTapGesture { m.openByClick() }
         .overlay(alignment: .bottom) {
             if m.expanded, !m.dragActive, let t = m.notes.items.first {
                 ToastBanner(toast: t) { m.notes.dismiss(t.id) }
