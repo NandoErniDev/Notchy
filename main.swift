@@ -357,18 +357,20 @@ final class MediaController: ObservableObject {
 
 /// Auf-/Zuklappen: ein einziger Spring für Breite und Höhe, damit die Form gleichmäßig
 /// wächst statt sich in einem Zwischenstadium zu verziehen (wie die Insel auf dem iPhone).
-let islandOpenSpring   = Animation.spring(response: 0.42, dampingFraction: 0.78)
-/// Zuklappen ist etwas knapper als das Öffnen
-let islandCloseSpring  = Animation.spring(response: 0.32, dampingFraction: 0.90)
+/// Apple rechnet Federn über Dauer und Bounce (Spring(duration:bounce:));
+/// bounce > 0 lässt die Insel kurz überschwingen, statt hart zu stoppen.
+let islandOpenSpring   = Animation.spring(duration: 0.45, bounce: 0.18)
+/// Zuklappen ist knapper, federt dafür sichtbar nach
+let islandCloseSpring  = Animation.spring(duration: 0.34, bounce: 0.30)
 /// Aufklappen wie auf dem iPhone: die Breite zieht zuerst an, die Höhe folgt
 /// leicht versetzt. Dadurch entsteht der Blob-Verlauf statt eines Rechtecks, das
 /// in beiden Achsen gleichzeitig wächst.
-let islandOpenWidth    = Animation.spring(response: 0.30, dampingFraction: 0.80)
-let islandOpenHeight   = Animation.spring(response: 0.38, dampingFraction: 0.72)
+let islandOpenWidth    = Animation.spring(duration: 0.30, bounce: 0.10)
+let islandOpenHeight   = Animation.spring(duration: 0.40, bounce: 0.22)
 /// Wobble: das Nachfedern der Insel (leichtes Überschwingen, dann ausklingen)
-let islandWobbleSpring = Animation.spring(response: 0.42, dampingFraction: 0.45)
+let islandWobbleSpring = Animation.spring(duration: 0.42, bounce: 0.55)
 /// Seitenwechsel (Musik <-> Dateien)
-let islandPageSpring   = Animation.spring(response: 0.34, dampingFraction: 0.86)
+let islandPageSpring   = Animation.spring(duration: 0.36, bounce: 0.10)
 
 // MARK: - Model
 
