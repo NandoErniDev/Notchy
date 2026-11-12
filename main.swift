@@ -1582,12 +1582,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Drag-Erkennung ohne Sonderfreigaben. Zwei unabhängige Wege:
-    /// 1. der Drag-Pasteboard führt Typen → sofort (Datei-Drag von Finder & Co.),
-    /// 2. sonst der globale Mauszustand: Taste gedrückt und mehr als 26 pt gezogen.
-    /// Weg 2 braucht weder Bedienungshilfen noch Pasteboard-Zugriff und greift
-    /// auch dann, wenn macOS den Drag-Pasteboard nicht herausgibt.
+    /// 1. der Drag-Pasteboard führt **Datei-URLs** → sofort,
+    /// 2. sonst der globale Mauszustand: Taste gedrückt und mehr als 40 pt gezogen,
+    ///    aber nur wenn die vorderste App der Finder ist.
+    /// Text- und Bild-Drags bleiben bewusst außen vor: markierter Text wandert
+    /// ebenfalls über den Drag-Pasteboard und hat die Insel sonst bei jedem
+    /// Markieren aufgehen lassen.
     func pollDrag() {
-        let types = NSPasteboard(name: .drag).types ?? []
         let down = (NSEvent.pressedMouseButtons & 1) != 0
 
         // 1) Läuft schon ein Drag? Dann zählt nur noch die Maustaste – der
@@ -1622,10 +1623,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pressChange = NSPasteboard(name: .drag).changeCount
         }
 
-        // Nur eine *neue* Drag-Sitzung zählt: ein alter Inhalt im Drag-Pasteboard
-        // darf die Insel nicht bei jedem Klick aufgehen lassen.
-        let newDrag = NSPasteboard(name: .drag).changeCount != pressChange
-        if newDrag, !types.isEmpty {
+        // Nur eine *neue* Drag-Sitzung mit Dateien zählt: ein alter Inhalt im
+        // Drag-Pasteboard darf die Insel nicht bei jedem Klick aufgehen lassen,
+        // und Textauswahl darf kein Drop-Ziel aktivieren.
+        let pb = NSPasteboard(name: .drag)
+        let types = pb.types ?? []
+        let fileDrag = types.contains(.fileURL)
+            || types.contains(NSPasteboard.PasteboardType("NSFilenamesPboardType"))
+        let newDrag = pb.changeCount != pressChange
+        if newDrag, fileDrag {
             panel.ignoresMouseEvents = false      // Drop-Ziel sofort freigeben
             model.beginDrag()
             return
