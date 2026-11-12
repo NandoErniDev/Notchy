@@ -721,7 +721,7 @@ final class Awake: ObservableObject {
         choice = minutes
         active = true
         until = minutes > 0 ? Date().addingTimeInterval(Double(minutes) * 60) : nil
-        // Öffentliche API (wie Vorssaint): hält den Systemschlaf zuverlässig fern.
+        // Öffentliche API: hält den Systemschlaf zuverlässig fern.
         activity = ProcessInfo.processInfo.beginActivity(
             options: [.idleSystemSleepDisabled, .idleDisplaySleepDisabled, .userInitiated],
             reason: "Notchy: Wach bleiben")
@@ -768,7 +768,7 @@ final class Awake: ObservableObject {
             : "bis \(clock.string(from: until)) · \(mins) min"
     }
 
-    /// Deckel-zu-Schlaf abschalten – wie bei Vorssaint: einmalig eine eng begrenzte
+    /// Deckel-zu-Schlaf abschalten: einmalig eine eng begrenzte
     /// sudo-Regel anlegen (ausschließlich pmset disablesleep), danach passwortlos.
     private func setLid(disabled: Bool) {
         let hasRule = FileManager.default.fileExists(atPath: sudoersPath)
@@ -784,7 +784,7 @@ final class Awake: ObservableObject {
         lidActive = disabled && ok
     }
 
-    /// `sudo -n` nutzt eine bereits vorhandene, eng begrenzte Regel (z. B. von Vorssaint);
+    /// `sudo -n` nutzt eine bereits vorhandene, eng begrenzte Regel;
     /// liefert false, wenn keine existiert – dann wird die eigene angelegt.
     @discardableResult
     private func runPmset(_ disabled: Bool) -> Bool {
@@ -807,7 +807,7 @@ final class Awake: ObservableObject {
         return p.terminationStatus == 0
     }
 
-    /// Wie Vorssaint: Regel erst mit visudo prüfen, dann in einem Admin-Dialog
+    /// Regel erst mit visudo prüfen, dann in einem Admin-Dialog
     /// installieren (/etc/sudoers.d/…, ausschließlich die beiden pmset-Befehle).
     private func ensureSudoers() {
         if FileManager.default.fileExists(atPath: sudoersPath) { return }
@@ -1074,10 +1074,6 @@ struct IslandView: View {
         .clipShape(RoundedRectangle(cornerRadius: r, style: .continuous))
         .contentShape(Rectangle())
         .onTapGesture { m.openByClick() }
-        .onDrop(of: [.fileURL, .url], isTargeted: Binding(get: { false }, set: { if $0 { m.showShelf() } })) { providers in
-            m.load(providers) { $0.forEach { m.add($0) } }
-            return true
-        }
         .overlay(alignment: .bottom) {
             if m.expanded, !m.dragActive, let t = m.notes.items.first {
                 ToastBanner(toast: t) { m.notes.dismiss(t.id) }
@@ -1409,7 +1405,7 @@ final class ClickHost<Content: View>: NSHostingView<Content> {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        // Wie Vorssaint: die Insel selbst ist das Drop-Ziel (AppKit-Destination).
+        // Die Insel selbst ist das Drop-Ziel (AppKit-Destination).
         registerForDraggedTypes([.fileURL, .URL, .string])
     }
 
