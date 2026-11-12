@@ -1474,6 +1474,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var downPoint: NSPoint? = nil
     var downAt = Date.distantPast
     var downApp = ""
+    var pressChange = -1
     var hiddenForFullscreen = false
     var fsTick = 0
     var wheelAcc: CGFloat = 0
@@ -1613,17 +1614,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard down else {
             downPoint = nil
             downApp = ""
+            pressChange = -1
             return
         }
 
-        // 2) Start: Position und Quell-App merken (nur mit gedrückter Taste gültig)
+        // 2) Start: Position, Quell-App und Pasteboard-Stand beim Mausdruck merken
         if downPoint == nil {
             downPoint = NSEvent.mouseLocation
             downAt = Date()
             downApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+            pressChange = NSPasteboard(name: .drag).changeCount
         }
 
-        if !types.isEmpty {
+        // Nur eine *neue* Drag-Sitzung zählt: ein alter Inhalt im Drag-Pasteboard
+        // darf die Insel nicht bei jedem Klick aufgehen lassen.
+        let newDrag = NSPasteboard(name: .drag).changeCount != pressChange
+        if newDrag, !types.isEmpty {
             panel.ignoresMouseEvents = false      // Drop-Ziel sofort freigeben
             model.beginDrag()
             return
