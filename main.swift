@@ -377,6 +377,9 @@ let islandPageSpring   = Animation.spring(duration: 0.36, bounce: 0.10)
 final class Model: ObservableObject {
     @Published var expanded = false
     @Published var page: Page = .shelf
+    /// Läuft gerade ein Seitenwechsel? Nur dann schieben die Seiten seitlich ein.
+    /// Beim Öffnen wachsen sie stattdessen aus der Kapsel heraus.
+    @Published var pageSwitching = false
     /// Musik-Anzeige (Cover + Wellenform) per Klick auf die Wellenform ausgeblendet
     @Published var mediaHidden = false
     @Published var files: [URL] = []
@@ -542,6 +545,12 @@ final class Model: ObservableObject {
     func showShelf() {
         if page != .shelf {
             dir = order(.shelf) > order(page) ? 1 : -1
+            if expanded {
+                pageSwitching = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                    self?.pageSwitching = false
+                }
+            }
             withAnimation(islandPageSpring) { page = .shelf }
         }
         setExpanded(true)
@@ -576,6 +585,10 @@ final class Model: ObservableObject {
     func goTo(_ p: Page) {
         guard expanded, p != page else { return }
         dir = order(p) > order(page) ? 1 : -1
+        pageSwitching = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.pageSwitching = false
+        }
         // erst Richtung setzen, im nächsten Zyklus die Seite wechseln (damit die Slide-Richtung stimmt)
         DispatchQueue.main.async {
             withAnimation(islandPageSpring) { self.page = p }
@@ -1073,10 +1086,15 @@ struct IslandView: View {
         // aufgedeckt – so bricht beim Öffnen nichts um und nichts wird gestaucht.
         .overlay(alignment: .top) {
             if m.expanded {
+                // Beim Öffnen wächst die Seite aus der Kapsel (Skalierung von oben);
+                // nur beim echten Seitenwechsel schiebt sie seitlich herein.
+                let pageTransition: AnyTransition = m.pageSwitching
+                    ? slide
+                    : .scale(scale: 0.86, anchor: .top).combined(with: .opacity)
                 Group {
                     switch m.page {
-                    case .music: musicPage.transition(slide)
-                    case .shelf: shelfPage.transition(slide)
+                    case .music: musicPage.transition(pageTransition)
+                    case .shelf: shelfPage.transition(pageTransition)
                     }
                 }
                 // Gleicher Innenabstand an allen vier Seiten (18 pt), damit die
