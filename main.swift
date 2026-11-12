@@ -360,6 +360,11 @@ final class MediaController: ObservableObject {
 let islandOpenSpring   = Animation.spring(response: 0.42, dampingFraction: 0.78)
 /// Zuklappen ist etwas knapper als das Öffnen
 let islandCloseSpring  = Animation.spring(response: 0.32, dampingFraction: 0.90)
+/// Aufklappen wie auf dem iPhone: die Breite zieht zuerst an, die Höhe folgt
+/// leicht versetzt. Dadurch entsteht der Blob-Verlauf statt eines Rechtecks, das
+/// in beiden Achsen gleichzeitig wächst.
+let islandOpenWidth    = Animation.spring(response: 0.30, dampingFraction: 0.80)
+let islandOpenHeight   = Animation.spring(response: 0.38, dampingFraction: 0.72)
 /// Wobble: das Nachfedern der Insel (leichtes Überschwingen, dann ausklingen)
 let islandWobbleSpring = Animation.spring(response: 0.42, dampingFraction: 0.45)
 /// Seitenwechsel (Musik <-> Dateien)
@@ -486,6 +491,18 @@ final class Model: ObservableObject {
             animW = t.width
             animH = t.height
         }
+    }
+
+    /// Aufklappen mit versetzten Federn: Breite führt, Höhe zieht nach.
+    private func syncSizeOpen() {
+        let t = target
+        guard ready else {
+            animW = t.width
+            animH = t.height
+            return
+        }
+        withAnimation(islandOpenWidth) { animW = t.width }
+        withAnimation(islandOpenHeight) { animH = t.height }
     }
 
     /// Wobble beim Hover: kurz nach außen federn und mit leichtem Nachschwingen zurück.
@@ -622,7 +639,7 @@ final class Model: ObservableObject {
             withAnimation(a) { pop = 0 }
         }
         withAnimation(a) { expanded = v }
-        syncSize(a)
+        if v { syncSizeOpen() } else { syncSize(a) }
     }
 
     func add(_ url: URL) {
@@ -1722,21 +1739,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Zwei-Finger-Wischen auf dem Trackpad: links/rechts = Seite wechseln,
     /// runter = Insel öffnen, rauf = Insel schließen.
-    /// Mit der Maus: Shift + Mausrad wechselt die Seite.
+    /// Mit der Maus: Rad runter = öffnen, Rad rauf = schließen;
+    /// Shift + Mausrad wechselt die Seite.
     func handleScroll(_ e: NSEvent) -> Bool {
         if !e.hasPreciseScrollingDeltas {
-            guard e.modifierFlags.contains(.shift), model.expanded else { return false }
             let d = abs(e.deltaX) > abs(e.deltaY) ? e.deltaX : e.deltaY
             guard d != 0 else { return false }
-            wheelAcc += d
-            guard abs(wheelAcc) >= 1 else { return true }
-            let dir = wheelAcc < 0 ? 1 : -1
-            wheelAcc = 0
-            let now = Date()
-            if now.timeIntervalSince(lastWheelStep) > 0.18 {
-                lastWheelStep = now
-                model.step(dir)
+
+            // Shift + Rad: Seite wechseln (nur wenn aufgeklappt)
+            if e.modifierFlags.contains(.shift) {
+                guard model.expanded else { return false }
+                wheelAcc += d
+                guard abs(wheelAcc) >= 1 else { return true }
+                let dir = wheelAcc < 0 ? 1 : -1
+                wheelAcc = 0
+                let now = Date()
+                if now.timeIntervalSince(lastWheelStep) > 0.18 {
+                    lastWheelStep = now
+                    model.step(dir)
+                }
+                return true
             }
+
+            // Rad allein: runter öffnet, rauf schließt
+            wheelAcc += d
+            guard abs(wheelAcc) >= 1.5 else { return true }
+            let opening = wheelAcc < 0
+            wheelAcc = 0
+            if opening, !model.expanded { model.openByClick() }
+            else if !opening, model.expanded { model.close() }
             return true
         }
         if e.phase.contains(.began) || e.phase.contains(.mayBegin) { resetSwipe() }
