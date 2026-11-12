@@ -383,6 +383,21 @@ final class Model: ObservableObject {
     /// Wie stark die Insel beim Öffnen und Schließen nachfedert (am Gerät abgestimmt).
     static let openBounce = 0.32
     static let closeBounce = 0.38
+
+    // MARK: Live-Alerts
+
+    let alerts = AlertCenter()
+    let bluetoothWatcher = BluetoothWatcher()
+    let notificationWatcher = NotificationWatcher()
+    /// Größe der Insel, solange eine kurze Meldung angezeigt wird.
+    let alertSize = CGSize(width: 322, height: 62)
+    private var alertWasExpanded = false
+    private var lastConnected: Set<String> = []
+    private var lowWarned = false
+    /// Bei bereits verbundenen Geräten meldet IOBluetooth beim Start ein „Verbinden".
+    /// Die ersten Sekunden bleiben deshalb still.
+    private let startedAt = Date()
+    private var sawInitialDevices = false
     /// Musik-Anzeige (Cover + Wellenform) per Klick auf die Wellenform ausgeblendet
     @Published var mediaHidden = false
     @Published var files: [URL] = []
@@ -432,16 +447,103 @@ final class Model: ObservableObject {
         // Änderungen der Module als eine Aktualisierung an die Insel weiterreichen
         for obj in [system.objectWillChange, audio.objectWillChange, display.objectWillChange,
                     keyboard.objectWillChange, notes.objectWillChange,
-                    indicators.objectWillChange, awake.objectWillChange] {
+                    indicators.objectWillChange, awake.objectWillChange, alerts.objectWillChange] {
             obj.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
         }
         system.battery.notify = notes
         awake.notify = notes
+        wireAlerts()
+    }
+
+    // MARK: Live-Alerts verdrahten
+
+    private func wireAlerts() {
+        // Insel aufspringen lassen und danach in den vorherigen Zustand zurück
+        alerts.onChange = { [weak self] started in
+            guard let self else { return }
+            if started {
+                self.alertWasExpanded = self.expanded
+                if !self.expanded { self.apply(true) }
+            } else if !self.alertWasExpanded {
+                self.apply(false)
+            }
+            self.syncSize()
+        }
+
+        // Bluetooth: sofortige Ereignisse von IOBluetooth
+        bluetoothWatcher.onEvent = { [weak self] connected, name, symbol, tint in
+            guard let self else { return }
+            guard Date().timeIntervalSince(self.startedAt) > 2 else { return }
+            let level = self.system.bluetooth.devices.first { $0.name == name }?.mainLevel
+            self.alerts.push(LiveAlert(kind: .device,
+                                       symbol: symbol,
+                                       title: name,
+                                       subtitle: connected ? "Verbunden" : "Getrennt",
+                                       battery: connected ? level : nil,
+                                       tint: tint))
+            self.system.bluetooth.refresh(force: true)
+        }
+
+        // Bluetooth: Rückfallweg über die Geräteliste (falls IOBluetooth nichts meldet)
+        system.bluetooth.$devices.dropFirst().sink { [weak self] devices in
+            guard let self else { return }
+            let now = Set(devices.filter(\.connected).map(\.name))
+            guard self.sawInitialDevices else {
+                self.sawInitialDevices = true
+                self.lastConnected = now
+                return
+            }
+            for d in devices where d.connected && !self.lastConnected.contains(d.name) {
+                self.alerts.push(LiveAlert(kind: .device, symbol: d.symbol, title: d.name,
+                                           subtitle: "Verbunden", battery: d.mainLevel, tint: .white))
+            }
+            for name in self.lastConnected.subtracting(now) {
+                self.alerts.push(LiveAlert(kind: .device,
+                                           symbol: "dot.radiowaves.left.and.right",
+                                           title: name, subtitle: "Getrennt", tint: .white))
+            }
+            self.lastConnected = now
+        }.store(in: &bag)
+
+        // Netzteil angeschlossen
+        system.battery.$charging.dropFirst().sink { [weak self] charging in
+            guard let self, charging else { return }
+            self.alerts.push(LiveAlert(kind: .charging, symbol: "bolt.fill",
+                                       title: "Netzteil angeschlossen",
+                                       subtitle: "Akku \(self.system.battery.level) %",
+                                       tint: .green))
+        }.store(in: &bag)
+
+        // Akku fast leer (einmal pro Entladevorgang)
+        system.battery.$level.dropFirst().sink { [weak self] level in
+            guard let self else { return }
+            if level <= 20, !self.system.battery.charging {
+                guard !self.lowWarned else { return }
+                self.lowWarned = true
+                self.alerts.push(LiveAlert(kind: .lowBattery,
+                                           symbol: "battery.25",
+                                           title: "Akku fast leer",
+                                           subtitle: "Noch \(level) %",
+                                           battery: level,
+                                           tint: .orange))
+            } else if level > 25 || self.system.battery.charging {
+                self.lowWarned = false
+            }
+        }.store(in: &bag)
+
+        // Eingehende Mitteilungen (braucht die Freigabe „Bedienungshilfen")
+        notificationWatcher.onEvent = { [weak self] title, body in
+            guard let self, !title.isEmpty else { return }
+            self.alerts.push(LiveAlert(kind: .message, symbol: "bell.badge.fill",
+                                       title: title, subtitle: body, tint: .white))
+        }
+        notificationWatcher.start()
     }
 
     /// Live-Radio hat keine Fortschrittsleiste – die Insel ist dann genau um deren
     /// Höhe kleiner und sitzt entsprechend höher, sonst wie beim normalen Player.
     var cur: CGSize {
+        if alerts.current != nil { return alertSize }
         switch page {
         case .music:
             return media.isLive
@@ -1088,7 +1190,12 @@ struct IslandView: View {
         // Inhalt liegt in seiner Endgröße bereit und wird von der wachsenden Insel nur
         // aufgedeckt – so bricht beim Öffnen nichts um und nichts wird gestaucht.
         .overlay(alignment: .top) {
-            if m.expanded {
+            if let a = m.alerts.current {
+                // Kurze Meldung: Icon, Name, Untertitel, optional Akku-Ring
+                alertRow(a)
+                    .frame(width: m.cur.width, height: m.cur.height, alignment: .top)
+                    .transition(.opacity)
+            } else if m.expanded {
                 // Beim Öffnen wächst die Seite aus der Kapsel (Skalierung von oben);
                 // nur beim echten Seitenwechsel schiebt sie seitlich herein.
                 let pageTransition: AnyTransition = m.pageSwitching
@@ -1112,7 +1219,9 @@ struct IslandView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: r, style: .continuous))
         .contentShape(Rectangle())
-        .onTapGesture { m.openByClick() }
+        .onTapGesture {
+            if m.alerts.current != nil { m.alerts.clear() } else { m.openByClick() }
+        }
         .overlay(alignment: .bottom) {
             if m.expanded, !m.dragActive, let t = m.notes.items.first {
                 ToastBanner(toast: t) { m.notes.dismiss(t.id) }
@@ -1144,6 +1253,31 @@ struct IslandView: View {
         .animation(islandOpenSpring, value: live)
         .padding(.top, m.topInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    /// Zeile für eine kurze Meldung (Live-Alert): Icon, Name, Untertitel, Akku-Ring.
+    func alertRow(_ a: LiveAlert) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: a.symbol)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(a.tint)
+                .symbolEffect(.bounce, value: a.id)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(a.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(a.subtitle)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            if let b = a.battery { BatteryRing(level: b) }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
     }
 
     var slide: AnyTransition {
@@ -1879,5 +2013,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
+// Prüfauslöser: startet die App mit --demo-alert, erscheint nach 1,5 s eine Meldung.
+if CommandLine.arguments.contains("--demo-alert") {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+        delegate.model.alerts.push(LiveAlert(kind: .device, symbol: "keyboard.fill",
+                                             title: "Rapoo Keyboard", subtitle: "Verbunden",
+                                             battery: 78, tint: .white))
+    }
+}
+
 app.setActivationPolicy(.accessory)
 app.run()

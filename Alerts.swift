@@ -1,0 +1,257 @@
+import SwiftUI
+import Combine
+import IOBluetooth
+import ApplicationServices
+
+// MARK: - Live-Alert
+
+/// Kurze Meldung, die die Insel für ein paar Sekunden aufspringen lässt:
+/// Bluetooth-Gerät verbunden/getrennt, Netzteil, niedriger Akku, Nachricht.
+struct LiveAlert: Identifiable, Equatable {
+    enum Kind: Equatable { case device, charging, lowBattery, message }
+
+    let id = UUID()
+    var kind: Kind
+    var symbol: String
+    var title: String
+    var subtitle: String
+    var battery: Int? = nil
+    var tint: Color = .white
+
+    static func == (a: LiveAlert, b: LiveAlert) -> Bool {
+        a.id == b.id
+    }
+}
+
+/// Hält genau eine Meldung sichtbar (3,5 s) und arbeitet danach die Warteschlange
+/// ab. Meldet über `onChange`, wann die Folge beginnt bzw. vollständig vorbei ist –
+/// die Insel klappt darüber auf und danach wieder in den vorherigen Zustand.
+final class AlertCenter: ObservableObject {
+    @Published private(set) var current: LiveAlert?
+
+    /// So lange steht eine Meldung.
+    let hold: TimeInterval = 3.5
+    /// Knackiges Aufspringen wie gewünscht.
+    static let spring = Animation.spring(response: 0.38, dampingFraction: 0.75)
+
+    var onChange: ((Bool) -> Void)?
+
+    private var queue: [LiveAlert] = []
+    private var work: DispatchWorkItem?
+    private let limit = 5
+
+    /// Kurzes Protokoll nach /tmp/notchy-alerts.log (Diagnose am Gerät).
+    static func log(_ msg: String) {
+        let line = "\(Date().formatted(date: .omitted, time: .standard)) \(msg)\n"
+        let url = URL(fileURLWithPath: "/tmp/notchy-alerts.log")
+        if let h = try? FileHandle(forWritingTo: url) {
+            h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
+        } else {
+            try? Data(line.utf8).write(to: url)
+        }
+    }
+
+    func push(_ alert: LiveAlert) {
+        // Gleiche Meldung nicht doppelt in die Schlange legen
+        if current == alert || queue.contains(where: { $0.title == alert.title && $0.subtitle == alert.subtitle }) {
+            return
+        }
+        queue.append(alert)
+        if queue.count > limit { queue.removeFirst(queue.count - limit) }
+        AlertCenter.log("push \(alert.title) · \(alert.subtitle) (Warteschlange \(queue.count))")  
+        if current == nil { advance(first: true) }
+    }
+
+    func clear() {
+        work?.cancel()
+        work = nil
+        queue.removeAll()
+        guard current != nil else { return }
+        withAnimation(AlertCenter.spring) { current = nil }
+        onChange?(false)
+    }
+
+    private func advance(first: Bool = false) {
+        work?.cancel()
+        guard !queue.isEmpty else {
+            withAnimation(AlertCenter.spring) { current = nil }
+            onChange?(false)
+            return
+        }
+        let next = queue.removeFirst()
+        withAnimation(AlertCenter.spring) { current = next }
+        AlertCenter.log("zeige \(next.title)")
+        if first || current == nil { onChange?(true) }
+
+        let item = DispatchWorkItem { [weak self] in self?.advance() }
+        work = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + hold, execute: item)
+    }
+}
+
+// MARK: - Bluetooth in Echtzeit
+
+/// Verbinden/Trennen sofort mitbekommen: IOBluetooth meldet es direkt, statt auf
+/// die gedrosselte `system_profiler`-Abfrage zu warten.
+final class BluetoothWatcher: NSObject {
+    /// verbunden?, Gerätename, Symbol, Farbe
+    var onEvent: ((Bool, String, String, Color) -> Void)?
+
+    private var connectNote: IOBluetoothUserNotification?
+    /// Je Gerät eine eigene Abmeldung – `register(forDisconnectNotification:)` gibt es
+    /// nur pro Gerät, nicht für alle zusammen.
+    private var disconnectNotes: [String: IOBluetoothUserNotification] = [:]
+
+    override init() {
+        super.init()
+        connectNote = IOBluetoothDevice.register(forConnectNotifications: self,
+                                                selector: #selector(didConnect(_:device:)))
+        // Bereits verbundene Geräte nachziehen, damit auch deren Trennung ankommt
+        for d in (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? [] where d.isConnected() {
+            watchDisconnect(of: d)
+        }
+        AlertCenter.log("IOBluetooth: connect=\(connectNote != nil), Trenner beobachtet=\(disconnectNotes.count)")
+    }
+
+    deinit {
+        connectNote?.unregister()
+        disconnectNotes.values.forEach { $0.unregister() }
+    }
+
+    @objc private func didConnect(_ note: IOBluetoothUserNotification, device: IOBluetoothDevice) {
+        watchDisconnect(of: device)
+        announce(true, device)
+    }
+
+    @objc private func didDisconnect(_ note: IOBluetoothUserNotification, device: IOBluetoothDevice) {
+        if let addr = device.addressString { disconnectNotes[addr] = nil }
+        announce(false, device)
+    }
+
+    private func watchDisconnect(of device: IOBluetoothDevice) {
+        guard let addr = device.addressString, disconnectNotes[addr] == nil else { return }
+        disconnectNotes[addr] = device.register(forDisconnectNotification: self,
+                                               selector: #selector(didDisconnect(_:device:)))
+    }
+
+    private func announce(_ connected: Bool, _ device: IOBluetoothDevice) {
+        let name = device.name ?? device.addressString ?? "Gerät"
+        let (symbol, tint) = BluetoothWatcher.look(for: name, device: device)
+        DispatchQueue.main.async { [weak self] in
+            self?.onEvent?(connected, name, symbol, tint)
+        }
+    }
+
+    /// Passendes SF Symbol nach Gerätetyp – erst der Name (AirPods, Watch), dann
+    /// die Bluetooth-Geräteklasse (Maus, Tastatur).
+    static func look(for name: String, device: IOBluetoothDevice?) -> (String, Color) {
+        let n = name.lowercased()
+        if n.contains("airpods") || n.contains("beats") { return ("airpodspro", .white) }
+        if n.contains("watch") { return ("applewatch", .white) }
+        if n.contains("mouse") || n.contains("maus") || n.contains("mx master") || n.contains("rapoo") {
+            return ("computermouse.fill", .white)
+        }
+        if n.contains("keyboard") || n.contains("tastatur") || n.contains("keys") {
+            return ("keyboard.fill", .white)
+        }
+        // Minor Device Class: 0x40 Tastatur, 0x80 Zeigegerät
+        if let d = device {
+            let minor = Int(d.classOfDevice & 0x3F)
+            if minor == 0x10 || minor == 0x20 || minor == 0x30 { return ("computermouse.fill", .white) }
+            if minor == 0x40 || minor == 0x50 { return ("keyboard.fill", .white) }
+        }
+        return ("dot.radiowaves.left.and.right", .white)
+    }
+}
+
+// MARK: - Mitteilungen des Systems
+
+/// Liest die sichtbaren Banner der Mitteilungszentrale über die Bedienungshilfen.
+/// Das braucht die Freigabe „Bedienungshilfen"; ohne sie passiert schlicht nichts.
+final class NotificationWatcher {
+    var onEvent: ((String, String) -> Void)?
+
+    private var timer: Timer?
+    private var seen = Set<String>()
+
+    func start() {
+        guard AXIsProcessTrusted() else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.poll()
+        }
+        RunLoop.main.add(timer!, forMode: .common)
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func poll() {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.notificationcenterui").first
+        else { return }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+
+        var windows: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(root, kAXWindowsAttribute as CFString, &windows) == .success,
+              let list = windows as? [AXUIElement] else { return }
+
+        var texts: [String] = []
+        for w in list { collect(w, into: &texts, depth: 0) }
+        guard texts.count >= 2 else { return }
+
+        // Banner bestehen aus Titel und Text; neue Paare werden einmal gemeldet.
+        let key = texts.prefix(4).joined(separator: "|")
+        guard !seen.contains(key) else { return }
+        seen.insert(key)
+        if seen.count > 40 { seen.removeAll() }
+
+        onEvent?(texts[0], texts.count > 1 ? texts[1] : "")
+    }
+
+    /// Sammelt die sichtbaren Texte eines Fensters (begrenzte Tiefe, damit die
+    /// Abfrage leicht bleibt).
+    private func collect(_ element: AXUIElement, into out: inout [String], depth: Int) {
+        guard depth < 6, out.count < 6 else { return }
+        var role: CFTypeRef?
+        AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
+        let r = role as? String ?? ""
+
+        if r == kAXStaticTextRole as String || r == kAXTextFieldRole as String {
+            var value: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success,
+               let s = value as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                out.append(s)
+            }
+        }
+
+        var children: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &children) == .success,
+              let kids = children as? [AXUIElement] else { return }
+        for k in kids { collect(k, into: &out, depth: depth + 1) }
+    }
+}
+
+// MARK: - Darstellung des Akkustands
+
+/// Kleiner Ring rechts in der Meldung: Füllstand plus Zahl.
+struct BatteryRing: View {
+    var level: Int
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.white.opacity(0.15), lineWidth: 2.5)
+            Circle()
+                .trim(from: 0, to: max(0.03, min(1, Double(level) / 100)))
+                .stroke(level <= 20 ? Color.orange : Color.green,
+                        style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            Text("\(level)")
+                .font(.system(size: 8, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(.white.opacity(0.85))
+        }
+        .frame(width: 22, height: 22)
+    }
+}
