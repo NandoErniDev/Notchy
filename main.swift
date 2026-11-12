@@ -664,7 +664,6 @@ final class Model: ObservableObject {
     func add(_ url: URL) {
         guard !files.contains(url) else { return }
         files.append(url)
-        notes.show(.success, "Zur Ablage hinzugefügt", url.lastPathComponent)
     }
 
     func load(_ providers: [NSItemProvider], _ done: @escaping ([URL]) -> Void) {
