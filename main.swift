@@ -5,7 +5,7 @@ import CoreImage
 import UniformTypeIdentifiers
 import IOKit.pwr_mgt
 
-enum Page { case music, shelf, tune }   // `.tune` ist nur vorübergehend zum Einstellen
+enum Page { case music, shelf }
 enum Zone { case airdrop, files }
 
 // MARK: - Helpers
@@ -380,9 +380,9 @@ final class Model: ObservableObject {
     /// Läuft gerade ein Seitenwechsel? Nur dann schieben die Seiten seitlich ein.
     /// Beim Öffnen wachsen sie stattdessen aus der Kapsel heraus.
     @Published var pageSwitching = false
-    /// Vorübergehend einstellbar: Wie stark die Insel beim Öffnen und Schließen nachfedert.
-    @Published var openBounce: Double = 0.26
-    @Published var closeBounce: Double = 0.42
+    /// Wie stark die Insel beim Öffnen und Schließen nachfedert (am Gerät abgestimmt).
+    static let openBounce = 0.32
+    static let closeBounce = 0.38
     /// Musik-Anzeige (Cover + Wellenform) per Klick auf die Wellenform ausgeblendet
     @Published var mediaHidden = false
     @Published var files: [URL] = []
@@ -449,8 +449,6 @@ final class Model: ObservableObject {
                 : openMusic
         case .shelf:
             return openShelf
-        case .tune:
-            return openShelf
         }
     }
     /// Zugeklappt immer dieselbe Pille – laufende Wiedergabe macht die Insel nicht breiter.
@@ -508,8 +506,8 @@ final class Model: ObservableObject {
             animH = t.height
             return
         }
-        withAnimation(.spring(duration: 0.30, bounce: openBounce * 0.6)) { animW = t.width }
-        withAnimation(.spring(duration: 0.40, bounce: min(1, openBounce * 1.2))) { animH = t.height }
+        withAnimation(.spring(duration: 0.30, bounce: Model.openBounce * 0.6)) { animW = t.width }
+        withAnimation(.spring(duration: 0.40, bounce: min(1, Model.openBounce * 1.2))) { animH = t.height }
     }
 
     /// Wobble beim Hover: kurz nach außen federn und mit leichtem Nachschwingen zurück.
@@ -607,13 +605,12 @@ final class Model: ObservableObject {
         switch p {
         case .music: return 0
         case .shelf: return 1
-        case .tune: return 2
         }
     }
 
     /// Eine Seite weiter (-1 = zurück)
     func step(_ delta: Int) {
-        let pages: [Page] = [.music, .shelf, .tune]
+        let pages: [Page] = [.music, .shelf]
         let i = order(page) + delta
         guard pages.indices.contains(i) else { return }
         goTo(pages[i])
@@ -651,8 +648,8 @@ final class Model: ObservableObject {
 
     private func apply(_ v: Bool) {
         guard v != expanded else { return }
-        let a = v ? Animation.spring(duration: 0.45, bounce: openBounce)
-                  : Animation.spring(duration: 0.34, bounce: closeBounce)
+        let a = v ? Animation.spring(duration: 0.45, bounce: Model.openBounce)
+                  : Animation.spring(duration: 0.34, bounce: Model.closeBounce)
         if v {
             popItem?.cancel()
             withAnimation(a) { pop = 0 }
@@ -1101,7 +1098,6 @@ struct IslandView: View {
                     switch m.page {
                     case .music: musicPage.transition(pageTransition)
                     case .shelf: shelfPage.transition(pageTransition)
-                    case .tune: tunePage.transition(pageTransition)
                     }
                 }
                 // Gleicher Innenabstand an allen vier Seiten (18 pt), damit die
@@ -1142,7 +1138,6 @@ struct IslandView: View {
                     Button("Ausschalten") { m.awake.stop() }
                 }
             }
-            Button("Bounce justieren") { m.goTo(.tune) }
             Button("Liste leeren") { m.files.removeAll() }
             Button("Notchy beenden") { NSApp.terminate(nil) }
         }
@@ -1150,37 +1145,6 @@ struct IslandView: View {
         .padding(.top, m.topInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
-
-    // MARK: Einstellseite (nur vorübergehend): Nachfedern justieren
-
-    var tunePage: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            tuneRow("Öffnen", $m.openBounce)
-            tuneRow("Schließen", $m.closeBounce)
-            Spacer(minLength: 0)
-            Text("öffnen \(tuneVal(m.openBounce)) · schließen \(tuneVal(m.closeBounce))")
-                .font(.system(size: 9))
-                .foregroundStyle(.white.opacity(0.5))
-        }
-    }
-
-    func tuneRow(_ title: String, _ value: Binding<Double>) -> some View {
-        HStack(spacing: 8) {
-            Text(title)
-                .font(.system(size: 10))
-                .foregroundStyle(.white.opacity(0.6))
-                .frame(width: 62, alignment: .leading)
-            Slider(value: value, in: 0...1)
-                .tint(.green)
-            Text(tuneVal(value.wrappedValue))
-                .font(.system(size: 10, weight: .medium))
-                .monospacedDigit()
-                .foregroundStyle(.white)
-                .frame(width: 30, alignment: .trailing)
-        }
-    }
-
-    func tuneVal(_ v: Double) -> String { String(format: "%.2f", v) }
 
     var slide: AnyTransition {
         m.dir > 0
