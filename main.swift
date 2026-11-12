@@ -480,6 +480,14 @@ final class Model: ObservableObject {
             self.syncSize()
         }
 
+        // Namen über die Adresse nachschlagen, wenn IOBluetooth keinen liefert
+        bluetoothWatcher.nameResolver = { [weak self] addr in
+            guard let self, let addr else { return nil }
+            if let d = self.system.bluetooth.devices.first(where: { $0.address == addr }) { return d.name }
+            self.system.bluetooth.refresh(force: true)
+            return nil
+        }
+
         // Bluetooth: sofortige Ereignisse von IOBluetooth
         bluetoothWatcher.onEvent = { [weak self] connected, name, symbol, tint in
             guard let self else { return }

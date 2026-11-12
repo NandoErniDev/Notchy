@@ -39,6 +39,8 @@ final class AlertCenter: ObservableObject {
     private var queue: [LiveAlert] = []
     private var work: DispatchWorkItem?
     private let limit = 5
+    /// Dieselbe Meldung nicht kurz hintereinander wiederholen.
+    private var recent: [String: Date] = [:]
 
     /// Kurzes Protokoll nach /tmp/notchy-alerts.log (Diagnose am Gerät).
     static func log(_ msg: String) {
@@ -56,6 +58,11 @@ final class AlertCenter: ObservableObject {
         if current == alert || queue.contains(where: { $0.title == alert.title && $0.subtitle == alert.subtitle }) {
             return
         }
+        let key = alert.title + "|" + alert.subtitle
+        let now = Date()
+        if let last = recent[key], now.timeIntervalSince(last) < 10 { return }
+        recent[key] = now
+        if recent.count > 40 { recent = recent.filter { now.timeIntervalSince($0.value) < 10 } }
         queue.append(alert)
         if queue.count > limit { queue.removeFirst(queue.count - limit) }
         AlertCenter.log("push \(alert.title) · \(alert.subtitle) (Warteschlange \(queue.count))")  
@@ -96,6 +103,12 @@ final class AlertCenter: ObservableObject {
 final class BluetoothWatcher: NSObject {
     /// verbunden?, Gerätename, Symbol, Farbe
     var onEvent: ((Bool, String, String, Color) -> Void)?
+    /// IOBluetooth liefert nicht immer einen Namen – der lässt sich über die
+    /// Adresse in der Geräteliste nachschlagen.
+    var nameResolver: ((String?) -> String?)?
+
+    /// Ereignisse pro Gerät entprellen (IOBluetooth meldet Verbindungen mehrfach).
+    private var lastEvent: [String: (connected: Bool, at: Date)] = [:]
 
     private var connectNote: IOBluetoothUserNotification?
     /// Je Gerät eine eigene Abmeldung – `register(forDisconnectNotification:)` gibt es
@@ -135,7 +148,20 @@ final class BluetoothWatcher: NSObject {
     }
 
     private func announce(_ connected: Bool, _ device: IOBluetoothDevice) {
-        let name = device.name ?? device.addressString ?? "Gerät"
+        let addr = device.addressString
+        var name = device.name?.trimmingCharacters(in: .whitespaces) ?? ""
+        if name.isEmpty { name = nameResolver?(addr) ?? "" }
+        guard !name.isEmpty else {
+            AlertCenter.log("Gerät ohne Namen ignoriert (\(addr ?? "?"))")
+            return
+        }
+        // Gleiches Gerät im gleichen Zustand innerhalb von 30 s nicht erneut melden
+        if let last = lastEvent[name], last.connected == connected,
+           Date().timeIntervalSince(last.at) < 30 {
+            return
+        }
+        lastEvent[name] = (connected, Date())
+
         let (symbol, tint) = BluetoothWatcher.look(for: name, device: device)
         DispatchQueue.main.async { [weak self] in
             self?.onEvent?(connected, name, symbol, tint)
