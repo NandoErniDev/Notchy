@@ -1350,10 +1350,7 @@ struct IslandView: View {
             .background(RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .fill(m.zone == .airdrop ? Color.blue.opacity(0.7) : Color.white.opacity(0.12)))
             .onTapGesture { m.airdrop(m.files) }
-            .onDrop(of: [.fileURL], isTargeted: zoneBinding(.airdrop)) { providers in
-                m.load(providers) { m.airdrop($0) }
-                return true
-            }
+
 
             // Dateien
             ZStack {
@@ -1382,10 +1379,7 @@ struct IslandView: View {
             }
             .frame(width: total * 2 / 3)
             .frame(maxHeight: .infinity)
-            .onDrop(of: [.fileURL], isTargeted: zoneBinding(.files)) { providers in
-                m.load(providers) { $0.forEach { m.add($0) } }
-                return true
-            }
+
             }
         }
     }
@@ -1401,26 +1395,45 @@ final class ClickHost<Content: View>: NSHostingView<Content> {
     var onDragExit: (() -> Void)?
     var onFileDrop: (([URL]) -> Bool)?
 
+    /// Protokoll der Drop-Kette (Diagnose für echte Drags).
+    private func dropLog(_ msg: String) {
+        let url = URL(fileURLWithPath: "/tmp/notchy-drag.log")
+        guard let data = "\(Date().formatted(date: .omitted, time: .standard)) drop: \(msg)\n".data(using: .utf8) else { return }
+        if let h = try? FileHandle(forWritingTo: url) {
+            h.seekToEndOfFile(); h.write(data); try? h.close()
+        } else {
+            try? data.write(to: url)
+        }
+    }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        // Die Insel selbst ist das Drop-Ziel (AppKit-Destination).
-        registerForDraggedTypes([.fileURL, .URL, .string])
+        // Die Insel selbst ist das Drop-Ziel (AppKit-Destination) – ausschließlich
+        // für Dateien. Texttypen bleiben unregistriert, damit markierter Text
+        // niemals als Drop zählt.
+        registerForDraggedTypes([.fileURL,
+                                 NSPasteboard.PasteboardType("NSFilenamesPboardType")])
     }
 
     // MARK: Drag & Drop (NSDraggingDestination)
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        dropLog("enter types=\((sender.draggingPasteboard.types ?? []).map(\.rawValue))")
         onDragEnter?()
         return .copy
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
 
-    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { true }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        dropLog("prepare")
+        return true
+    }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        dropLog("perform")
         let pb = sender.draggingPasteboard
         var urls: [URL] = []
         if let list = pb.readObjects(forClasses: [NSURL.self],
@@ -1438,8 +1451,14 @@ final class ClickHost<Content: View>: NSHostingView<Content> {
         return onFileDrop?(urls) ?? false
     }
 
-    override func concludeDragOperation(_ sender: NSDraggingInfo?) { onDragExit?() }
-    override func draggingExited(_ sender: NSDraggingInfo?) { onDragExit?() }
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        dropLog("conclude")
+        onDragExit?()
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        dropLog("exited")
+        onDragExit?()
+    }
 
     /// Klick kommt sofort beim Mausdruck an (keine Gestenerkennung dazwischen),
     /// dadurch öffnet die Insel ohne Verzögerung.
@@ -1470,7 +1489,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var downPoint: NSPoint? = nil
     var downAt = Date.distantPast
     var downApp = ""
-    var pressChange = -1
     var hiddenForFullscreen = false
     var fsTick = 0
     var wheelAcc: CGFloat = 0
@@ -1611,7 +1629,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard down else {
             downPoint = nil
             downApp = ""
-            pressChange = -1
             return
         }
 
@@ -1620,34 +1637,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             downPoint = NSEvent.mouseLocation
             downAt = Date()
             downApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
-            pressChange = NSPasteboard(name: .drag).changeCount
         }
+        guard let start = downPoint else { return }
 
-        // Nur eine *neue* Drag-Sitzung mit Dateien zählt: ein alter Inhalt im
-        // Drag-Pasteboard darf die Insel nicht bei jedem Klick aufgehen lassen,
-        // und Textauswahl darf kein Drop-Ziel aktivieren.
-        let pb = NSPasteboard(name: .drag)
-        let types = pb.types ?? []
+        // Ein Klick bewegt die Maus nicht: erst ab 8 pt gilt es als Ziehen.
+        let dx = NSEvent.mouseLocation.x - start.x
+        let dy = NSEvent.mouseLocation.y - start.y
+        let dist = (dx * dx + dy * dy).squareRoot()
+        guard Date().timeIntervalSince(downAt) > 0.06, dist > 8 else { return }
+
+        // Entscheidend ist der Inhalt: Datei-URLs ja, Text nein. Der Zähler des
+        // Pasteboards taugt dafür nicht, weil Finder ihn schon beim Mausdruck
+        // erhöht – deshalb hängt es an Bewegung plus Dateityp.
+        let types = NSPasteboard(name: .drag).types ?? []
         let fileDrag = types.contains(.fileURL)
             || types.contains(NSPasteboard.PasteboardType("NSFilenamesPboardType"))
-        let newDrag = pb.changeCount != pressChange
-        if newDrag, fileDrag {
+        if fileDrag {
+            model.dragLog("Datei-Drag \(Int(dist)) pt")
             panel.ignoresMouseEvents = false      // Drop-Ziel sofort freigeben
             model.beginDrag()
             return
         }
-
-        if let start = downPoint, Date().timeIntervalSince(downAt) > 0.12 {
-            let dx = NSEvent.mouseLocation.x - start.x
-            let dy = NSEvent.mouseLocation.y - start.y
-            let dist = (dx * dx + dy * dy).squareRoot()
-            // Nur aus Finder/Schreibtisch stammen Datei-Drags. Textauswahl in
-            // anderen Apps (Safari, Editor …) bleibt damit unberücksichtigt.
-            if downApp == "com.apple.finder", dist > 40 {
-                model.dragLog("Datei-Drag \(Int(dist)) pt")
-                panel.ignoresMouseEvents = false
-                model.beginDrag()
-            }
+        // Finder ohne lesbaren Pasteboard: nur deutliche Ziehbewegung zählt,
+        // damit Textauswahl in anderen Apps nichts auslöst.
+        if downApp == "com.apple.finder", dist > 40 {
+            model.dragLog("Finder-Zug \(Int(dist)) pt")
+            panel.ignoresMouseEvents = false
+            model.beginDrag()
         }
     }
 
