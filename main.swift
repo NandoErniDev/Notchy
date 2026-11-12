@@ -1504,7 +1504,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = Model()
     var panel: NSPanel!
     var tick: Timer?
-    var lastDrag = 0
     var dragTick = 0
     var dragEmptyTicks = 0
     var downPoint: NSPoint? = nil
@@ -1587,10 +1586,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         tick = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.mouseTick() }
         RunLoop.main.add(tick!, forMode: .common)
 
-        // Datei-Drag irgendwo im System erkennen -> Insel klappt mit der Ablage auf
-        lastDrag = NSPasteboard(name: .drag).changeCount
-        _ = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDragged) { [weak self] _ in self?.dragMoved() }
-        _ = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] _ in self?.dragEnded() }
+        // Datei-Drags erkennt ausschließlich `pollDrag` im Maus-Takt. Ein
+        // zusätzlicher globaler Maus-Monitor hat zuvor jeden Drag mit Inhalt –
+        // auch markierten Text – als Datei-Drag gewertet und die Insel geöffnet.
 
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -1790,21 +1788,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         swipeVAcc = 0
         swipeAxis = 0
         swipeDone = false
-    }
-
-    /// Jeder Drag (Datei, Bild, Text …) öffnet die Insel automatisch auf dem Dateien-Screen
-    func dragMoved() {
-        // globaler Monitor als Beschleuniger – dieselbe Bedingung wie im Takt,
-        // ohne den Zähler zu verbrauchen (sonst geht der Start verloren)
-        let pb = NSPasteboard(name: .drag)
-        guard let types = pb.types, !types.isEmpty else { return }
-        lastDrag = pb.changeCount
-        model.beginDrag()
-    }
-
-    func dragEnded() {
-        model.endDrag()
-        if !model.hovering { model.setExpanded(false) }
     }
 
     func applicationWillTerminate(_ n: Notification) {
