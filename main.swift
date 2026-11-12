@@ -1394,6 +1394,8 @@ final class ClickHost<Content: View>: NSHostingView<Content> {
     var onDragEnter: (() -> Void)?
     var onDragExit: (() -> Void)?
     var onFileDrop: (([URL]) -> Bool)?
+    /// Sichtbare Insel in Bildschirmkoordinaten – Begrenzung des Drop-Bereichs.
+    var dropRect: (() -> NSRect)?
 
     /// Protokoll der Drop-Kette (Diagnose für echte Drags).
     private func dropLog(_ msg: String) {
@@ -1419,21 +1421,40 @@ final class ClickHost<Content: View>: NSHostingView<Content> {
 
     // MARK: Drag & Drop (NSDraggingDestination)
 
+    /// Nur Dateien, nur auf der sichtbaren Insel und nie ein Drag aus der App
+    /// selbst. Das Fenster ist größer als die Insel (Platz für die Animation),
+    /// deshalb entscheidet der Trefferpunkt, nicht die Fensterfläche.
+    private func acceptsDrag(_ sender: NSDraggingInfo) -> Bool {
+        guard sender.draggingSource == nil else { return false }
+        let t = sender.draggingPasteboard.types ?? []
+        guard t.contains(.fileURL)
+                || t.contains(NSPasteboard.PasteboardType("NSFilenamesPboardType")) else { return false }
+        guard let rect = dropRect?() else { return true }
+        let p = window?.convertPoint(toScreen: sender.draggingLocation) ?? .zero
+        return rect.contains(p)
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        dropLog("enter types=\((sender.draggingPasteboard.types ?? []).map(\.rawValue))")
+        let ok = acceptsDrag(sender)
+        dropLog("enter ok=\(ok) types=\((sender.draggingPasteboard.types ?? []).map(\.rawValue))")
+        guard ok else { return [] }
         onDragEnter?()
         return .copy
     }
 
-    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        acceptsDrag(sender) ? .copy : []
+    }
 
     override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        dropLog("prepare")
-        return true
+        let ok = acceptsDrag(sender)
+        dropLog("prepare ok=\(ok)")
+        return ok
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         dropLog("perform")
+        guard acceptsDrag(sender) else { dropLog("perform abgelehnt"); return false }
         let pb = sender.draggingPasteboard
         var urls: [URL] = []
         if let list = pb.readObjects(forClasses: [NSURL.self],
@@ -1551,6 +1572,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.model.beginDrag()
         }
         host.onDragExit = { [weak self] in self?.model.endDrag() }
+        host.dropRect = { [weak self] in self?.hitRect() ?? .zero }
         host.onFileDrop = { [weak self] urls in
             guard let self, !urls.isEmpty else { return false }
             urls.forEach { self.model.add($0) }
