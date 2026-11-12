@@ -995,6 +995,9 @@ struct Chip: View {
 struct IslandView: View {
     @ObservedObject var m: Model
     @ObservedObject var media: MediaController
+    /// Verbindet Cover und Wellenform zwischen Pille und geöffneter Insel: die
+    /// Elemente gleiten und skalieren, statt aus- und wieder einzufaden.
+    @Namespace private var ns
 
     private var waveT: Double { media.clock.timeIntervalSinceReferenceDate }
 
@@ -1036,11 +1039,13 @@ struct IslandView: View {
                 // Radius der Pille (Durchmesser = Pillenhöhe), Wellenform als Schalter.
                 HStack(spacing: 6) {
                     coverCircle(m.closed.height - 6)
+                        .matchedGeometryEffect(id: "cover", in: ns)
                         .padding(.leading, 3)
                     Spacer(minLength: 4)
                     Button { m.toggleMedia() } label: {
                         Waveform(color: media.tint, t: waveT)
                             .frame(width: 26, height: 26)
+                            .matchedGeometryEffect(id: "wave", in: ns)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1078,7 +1083,8 @@ struct IslandView: View {
                 .padding(.horizontal, 18)
                 .padding(.bottom, 18)
                 .frame(width: m.cur.width, height: m.cur.height, alignment: .top)
-                .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+                // Aus der Insel heraus wachsen statt stumpf einzublenden
+                .transition(.scale(scale: 0.92, anchor: .top).combined(with: .opacity))
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: r, style: .continuous))
@@ -1149,6 +1155,7 @@ struct IslandView: View {
                 .background(Color.white.opacity(0.1))
                 // Radius wie beim Gehäuse: 32 − 18 pt Innenabstand = 14
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .matchedGeometryEffect(id: "cover", in: ns)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(media.app == nil ? "Keine Wiedergabe" : media.title)
                         .font(.system(size: 16, weight: .bold)).foregroundStyle(.white).lineLimit(1)
@@ -1176,6 +1183,7 @@ struct IslandView: View {
                             }
                         }
                         .frame(width: 26, height: 24)
+                        .matchedGeometryEffect(id: "wave", in: ns)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1184,7 +1192,7 @@ struct IslandView: View {
             }
             if !media.isLive, media.duration > 1 {
                 Spacer(minLength: 6)
-                progress
+                progress.transition(.opacity)
                 Spacer(minLength: 6)
                 controlsRow
             } else {
@@ -1210,6 +1218,12 @@ struct IslandView: View {
     }
 
     var controlsRow: some View {
+        // Nur hier vorhandene Knöpfe kommen sanft aus der Mitte
+        controlsBody
+            .transition(.scale(scale: 0.7).combined(with: .opacity))
+    }
+
+    var controlsBody: some View {
         ZStack {
             HStack(spacing: 26) {
                 ctl("backward.fill", 19) { if !media.isLive { media.send("previous track") } }
