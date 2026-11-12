@@ -1489,6 +1489,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var downPoint: NSPoint? = nil
     var downAt = Date.distantPast
     var downApp = ""
+    var seenChange = -1        // Pasteboard-Stand aus dem letzten Ruhezustand
+    var pressChange = -1       // derselbe Stand, gemerkt beim Mausdruck
     var hiddenForFullscreen = false
     var fsTick = 0
     var wheelAcc: CGFloat = 0
@@ -1608,6 +1610,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Markieren aufgehen lassen.
     func pollDrag() {
         let down = (NSEvent.pressedMouseButtons & 1) != 0
+        let pb = NSPasteboard(name: .drag)
 
         // 1) Läuft schon ein Drag? Dann zählt nur noch die Maustaste – der
         //    Drag-Pasteboard kann seinen Inhalt nach dem Loslassen behalten und
@@ -1629,30 +1632,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard down else {
             downPoint = nil
             downApp = ""
+            // In Ruhe mitschreiben, wie das Drag-Pasteboard steht: nur so ist der
+            // Stand von *vor* dem Mausdruck bekannt – der Finder schreibt seinen
+            // Inhalt schon während des Mausdrucks hinein.
+            seenChange = pb.changeCount
             return
         }
 
-        // 2) Start: Position, Quell-App und Pasteboard-Stand beim Mausdruck merken
+        // 2) Start: Position und Quell-App beim Mausdruck merken
         if downPoint == nil {
             downPoint = NSEvent.mouseLocation
             downAt = Date()
             downApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+            pressChange = seenChange
         }
         guard let start = downPoint else { return }
 
-        // Ein Klick bewegt die Maus nicht: erst ab 8 pt gilt es als Ziehen.
         let dx = NSEvent.mouseLocation.x - start.x
         let dy = NSEvent.mouseLocation.y - start.y
         let dist = (dx * dx + dy * dy).squareRoot()
-        guard Date().timeIntervalSince(downAt) > 0.06, dist > 8 else { return }
 
-        // Entscheidend ist der Inhalt: Datei-URLs ja, Text nein. Der Zähler des
-        // Pasteboards taugt dafür nicht, weil Finder ihn schon beim Mausdruck
-        // erhöht – deshalb hängt es an Bewegung plus Dateityp.
-        let types = NSPasteboard(name: .drag).types ?? []
+        // Eine echte Drag-Sitzung schreibt den Pasteboard-Inhalt *während* des
+        // Mausdrucks neu. Ein liegengebliebener Inhalt nach einem früheren Drag
+        // ändert den Zähler nicht – ein Klick löst deshalb nichts aus, und der
+        // Drag selbst wird sofort erkannt, ohne Wartezeit.
+        let types = pb.types ?? []
         let fileDrag = types.contains(.fileURL)
             || types.contains(NSPasteboard.PasteboardType("NSFilenamesPboardType"))
-        if fileDrag {
+        if fileDrag, pb.changeCount != pressChange {
             model.dragLog("Datei-Drag \(Int(dist)) pt")
             panel.ignoresMouseEvents = false      // Drop-Ziel sofort freigeben
             model.beginDrag()
