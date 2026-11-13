@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 APP=Notchy.app
 pkill -x Notchy 2>/dev/null || true
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 swiftc -O -target arm64-apple-macos14.0 ./*.swift -o "$APP/Contents/MacOS/Notchy"
 
@@ -18,6 +18,7 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
   <key>CFBundleIdentifier</key><string>local.notchy</string>
   <key>CFBundleName</key><string>Notchy</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSAppleEventsUsageDescription</key><string>Notchy zeigt und steuert Spotify und Apple Music.</string>
@@ -32,7 +33,9 @@ EOF
 # Bedienungshilfen. Ohne Zertifikat bleibt nur die Ad-hoc-Signatur.
 IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/"Apple Development|Developer ID Application/ {print $2; exit}')
 if [ -n "$IDENTITY" ]; then
-  codesign --force --sign "$IDENTITY" "$APP"
+  cp AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+
+codesign --force --sign "$IDENTITY" "$APP"
 else
   codesign --force --sign - "$APP"
 fi
